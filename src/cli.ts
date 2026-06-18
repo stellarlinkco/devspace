@@ -5,7 +5,7 @@ import { resolve } from "node:path";
 import * as prompts from "@clack/prompts";
 import { getShellConfig } from "@earendil-works/pi-coding-agent";
 import { satisfies } from "semver";
-import { loadConfig } from "./config.js";
+import { currentAllowedRoots, loadConfig } from "./config.js";
 import {
   generateOwnerToken,
   loadDevspaceFiles,
@@ -182,7 +182,7 @@ async function serve(): Promise<void> {
   const httpServer = app.listen(config.port, config.host, () => {
     console.log(`devspace listening on http://${config.host}:${config.port}/mcp`);
     console.log(`public base url: ${config.publicBaseUrl}`);
-    console.log(`allowed roots: ${config.allowedRoots.join(", ")}`);
+    console.log(`allowed roots: ${currentAllowedRoots(config).join(", ")}`);
     console.log(`allowed hosts: ${config.allowedHosts.join(", ")}`);
     if (config.allowedHosts.includes("*")) {
       console.warn("warning: Host header allowlist is disabled because DEVSPACE_ALLOWED_HOSTS=*");
@@ -214,7 +214,7 @@ async function runDoctor(): Promise<void> {
     const config = loadConfig();
     console.log(`Local MCP URL: http://${config.host}:${config.port}/mcp`);
     console.log(`Public MCP URL: ${new URL("/mcp", config.publicBaseUrl).toString()}`);
-    console.log(`Allowed roots: ${config.allowedRoots.join(", ")}`);
+    console.log(`Allowed roots: ${currentAllowedRoots(config).join(", ")}`);
     console.log(`Allowed hosts: ${config.allowedHosts.join(", ")}`);
   } catch (error) {
     console.log(`Config status: ${error instanceof Error ? error.message : String(error)}`);
@@ -230,23 +230,67 @@ function runConfigCommand(args: string[]): void {
     return;
   }
 
+  if (subcommand === "add-root") {
+    updateAllowedRoots(files.config, [key ?? "", ...rest], { append: true });
+    console.log(`Updated ${files.configPath}`);
+    return;
+  }
+
   if (subcommand !== "set") {
     throw new Error(`Unknown config command: ${subcommand}`);
   }
-  if (key !== "publicBaseUrl") {
-    throw new Error("Only `devspace config set publicBaseUrl <url|null>` is supported right now.");
-  }
 
   const value = rest.join(" ").trim();
-  if (!value) {
-    throw new Error("Missing publicBaseUrl value.");
+  if (key === "publicBaseUrl") {
+    if (!value) {
+      throw new Error("Missing publicBaseUrl value.");
+    }
+
+    writeDevspaceConfig({
+      ...files.config,
+      publicBaseUrl: normalizeOptionalPublicBaseUrl(value),
+    });
+    console.log(`Updated ${files.configPath}`);
+    return;
   }
 
+  if (key === "allowedRoots") {
+    updateAllowedRoots(files.config, splitRootValues(value), { append: false });
+    console.log(`Updated ${files.configPath}`);
+    return;
+  }
+
+  throw new Error("Supported config writes: `devspace config set publicBaseUrl <url|null>`, `devspace config set allowedRoots <root[,root...]>`, `devspace config add-root <root...>`.");
+}
+
+function splitRootValues(value: string): string[] {
+  return value.split(",");
+}
+
+function updateAllowedRoots(
+  config: DevspaceUserConfig,
+  rawRoots: string[],
+  options: { append: boolean },
+): void {
+  const roots = rawRoots
+    .flatMap((entry) => entry.split(","))
+    .map((entry) => entry.trim())
+    .filter(Boolean)
+    .map((entry) => resolve(expandHomePath(entry)));
+
+  if (roots.length === 0) {
+    throw new Error("Enter at least one allowed root.");
+  }
+
+  const existingRoots = options.append
+    ? (config.allowedRoots ?? []).map((entry) => resolve(expandHomePath(entry)))
+    : [];
+  const allowedRoots = Array.from(new Set([...existingRoots, ...roots]));
+
   writeDevspaceConfig({
-    ...files.config,
-    publicBaseUrl: normalizeOptionalPublicBaseUrl(value),
+    ...config,
+    allowedRoots,
   });
-  console.log(`Updated ${files.configPath}`);
 }
 
 function printHelp(): void {
@@ -261,6 +305,8 @@ function printHelp(): void {
       "  devspace doctor          Show config, runtime, and native dependency status",
       "  devspace config get      Print persisted config",
       "  devspace config set publicBaseUrl <url|null>",
+      "  devspace config set allowedRoots <root[,root...]>",
+      "  devspace config add-root <root...>",
       "",
       "For temporary tunnels:",
       "  DEVSPACE_PUBLIC_BASE_URL=https://example.trycloudflare.com devspace serve",

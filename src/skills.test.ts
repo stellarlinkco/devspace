@@ -7,6 +7,7 @@ import {
   formatPathForPrompt,
   loadWorkspaceSkills,
   resolveSkillReadPath,
+  skillSourceLabel,
 } from "./skills.js";
 
 const root = await mkdtemp(join(tmpdir(), "devspace-skills-test-"));
@@ -16,6 +17,7 @@ try {
   const agentDir = join(root, "agent");
   const explicitSkills = join(root, "explicit-skills");
   await mkdir(join(projectRoot, ".pi", "skills", "project-skill"), { recursive: true });
+  await mkdir(join(projectRoot, ".agents", "skills", "project-override"), { recursive: true });
   await mkdir(join(agentDir, "skills", "global-skill"), { recursive: true });
   await mkdir(join(explicitSkills, "duplicate"), { recursive: true });
   await mkdir(join(explicitSkills, "disabled"), { recursive: true });
@@ -29,6 +31,17 @@ try {
       "---",
       "",
       "# Project Skill",
+    ].join("\n"),
+  );
+  await writeFile(
+    join(projectRoot, ".agents", "skills", "project-override", "SKILL.md"),
+    [
+      "---",
+      "name: duplicate-skill",
+      "description: Workspace .agents skill wins.",
+      "---",
+      "",
+      "# Workspace Agent Skill",
     ].join("\n"),
   );
   await writeFile(
@@ -86,6 +99,10 @@ try {
   const loaded = loadWorkspaceSkills(config, projectRoot);
   assert.equal(loaded.skills.some((skill) => skill.name === "project-skill"), true);
   assert.equal(loaded.skills.filter((skill) => skill.name === "duplicate-skill").length, 1);
+  const duplicateSkill = loaded.skills.find((skill) => skill.name === "duplicate-skill");
+  assert.ok(duplicateSkill);
+  assert.match(duplicateSkill.filePath, /\.agents[/\\]skills[/\\]project-override[/\\]SKILL\.md$/);
+  assert.equal(skillSourceLabel(duplicateSkill), "project");
   assert.equal(loaded.skills.some((skill) => skill.name === "hidden-skill"), true);
   assert.equal(loaded.diagnostics.some((diagnostic) => diagnostic.type === "collision"), true);
 

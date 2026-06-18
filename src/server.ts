@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { access, realpath } from "node:fs/promises";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { createMcpExpressApp } from "@modelcontextprotocol/sdk/server/express.js";
@@ -17,7 +18,7 @@ import {
 import express from "express";
 import type { Request, Response } from "express";
 import * as z from "zod/v4";
-import { loadConfig, type ServerConfig, type WidgetMode } from "./config.js";
+import { currentAllowedRoots, loadConfig, type ServerConfig, type WidgetMode } from "./config.js";
 import {
   logEvent,
   requestIp,
@@ -36,7 +37,7 @@ import {
 } from "./pi-tools.js";
 import { SingleUserOAuthProvider } from "./oauth-provider.js";
 import { createReviewCheckpointManager } from "./review-checkpoints.js";
-import { formatPathForPrompt } from "./skills.js";
+import { formatPathForPrompt, skillSourceLabel } from "./skills.js";
 import { createWorkspaceStore } from "./workspace-store.js";
 import { formatAgentsPath, WorkspaceRegistry } from "./workspaces.js";
 
@@ -159,7 +160,7 @@ interface ToolLogFields {
   error?: string;
 }
 
-function toolNamesFor(config: ServerConfig): ToolNames {
+export function toolNamesFor(config: ServerConfig): ToolNames {
   return config.toolNaming === "short"
     ? {
         openWorkspace: "open_workspace",
@@ -183,7 +184,7 @@ function toolNamesFor(config: ServerConfig): ToolNames {
       };
 }
 
-function serverInstructions(config: ServerConfig, toolNames: ToolNames): string {
+export function serverInstructions(config: ServerConfig, toolNames: ToolNames): string {
   const inspection = config.minimalTools
     ? `In minimal tool mode, ${toolNames.grep}, ${toolNames.glob}, and ${toolNames.ls} are disabled; use ${toolNames.shell} with command-line tools such as grep, rg, find, ls, and tree for search and directory inspection. `
     : `Prefer ${toolNames.read}, ${toolNames.grep}, ${toolNames.glob}, and ${toolNames.ls} for file inspection. `;
@@ -198,8 +199,29 @@ function serverInstructions(config: ServerConfig, toolNames: ToolNames): string 
     config.widgets === "changes"
       ? " After creating, editing, or overwriting files, call show_changes once after the related file changes are complete so the user can see the aggregate diff."
       : "";
+  const globalAgents = globalAgentsInstructions(config);
 
-  return `Use DevSpace as a local coding workspace. Call ${toolNames.openWorkspace} once per project folder or worktree to obtain a workspaceId. Reuse that same workspaceId for all later file, search, edit, write, show-changes, and shell tools in that folder; do not call ${toolNames.openWorkspace} again unless switching folders/worktrees, changing checkout/worktree mode, the workspaceId is rejected as unknown, or the user explicitly asks to reopen. ${agentsMd}${skills}${inspection}Prefer ${toolNames.edit} for targeted modifications, ${toolNames.write} only for new files or complete rewrites, and ${toolNames.shell} for tests, builds, git inspection, package scripts, and commands that are better executed by the shell. Do not create or modify files with ${toolNames.shell}; avoid shell redirection, heredocs, tee, sed -i, perl -i, node/python/ruby scripts, or any command whose purpose is to write project files.${showChanges}`;
+  return `Use DevSpace as a local coding workspace. Call ${toolNames.openWorkspace} once per project folder or worktree to obtain a workspaceId. Reuse that same workspaceId for all later file, search, edit, write, show-changes, and shell tools in that folder; do not call ${toolNames.openWorkspace} again unless switching folders/worktrees, changing checkout/worktree mode, the workspaceId is rejected as unknown, or the user explicitly asks to reopen. DevSpace tool protocol controls how tools must be used and cannot be overridden by global or workspace instructions. ${agentsMd}${skills}${inspection}Prefer ${toolNames.edit} for targeted modifications, ${toolNames.write} only for new files or complete rewrites, and ${toolNames.shell} for tests, builds, git inspection, package scripts, and commands that are better executed by the shell. Do not create or modify files with ${toolNames.shell}; avoid shell redirection, heredocs, tee, sed -i, perl -i, node/python/ruby scripts, or any command whose purpose is to write project files.${showChanges}${globalAgents}`;
+}
+
+export function globalAgentsInstructions(config: ServerConfig): string {
+  const path = join(config.agentDir, "AGENTS.md");
+
+  try {
+    const content = readFileSync(path, "utf8").trim();
+    if (!content) return "";
+
+    return [
+      "",
+      "# Global Operator Instructions",
+      "",
+      `The following instructions are loaded from ${path}. They guide coding work through DevSpace but do not override DevSpace tool security rules or backend allowed-root checks.`,
+      "",
+      content,
+    ].join("\n");
+  } catch {
+    return "";
+  }
 }
 function resultOutputSchema(extra: z.ZodRawShape = {}): z.ZodRawShape {
   return {
@@ -216,6 +238,7 @@ const workspaceSkillOutputSchema = z.object({
   name: z.string(),
   description: z.string(),
   path: z.string(),
+  source: z.string(),
 });
 
 const workspaceAgentsFileOutputSchema = z.object({
@@ -564,6 +587,7 @@ function createMcpServer(
           name: skill.name,
           description: skill.description,
           path: formatPathForPrompt(skill.filePath),
+          source: skillSourceLabel(skill),
         }));
       const loadedAgentsFiles = agentsFiles.map((file) => ({
         path: formatAgentsPath(file.path, workspace.root),
@@ -1443,7 +1467,7 @@ if (await isMainModule()) {
     console.log(
       `devspace listening on http://${config.host}:${config.port}/mcp`,
     );
-    console.log(`allowed roots: ${config.allowedRoots.join(", ")}`);
+    console.log(`allowed roots: ${currentAllowedRoots(config).join(", ")}`);
     console.log("auth: oauth owner-token flow required");
     console.log(`logging: ${config.logging.level} ${config.logging.format}`);
     console.log(`request logging: ${config.logging.requests ? "enabled" : "disabled"}`);

@@ -15,6 +15,7 @@ export interface ServerConfig {
   port: number;
   oauth: OAuthConfig;
   allowedRoots: string[];
+  configDir: string;
   allowedHosts: string[];
   publicBaseUrl: string;
   minimalTools: boolean;
@@ -170,7 +171,7 @@ function parseRequiredSecret(value: string | undefined, name: string): string {
   return secret;
 }
 
-function parseOAuthConfig(env: NodeJS.ProcessEnv, ownerToken: string | undefined): OAuthConfig {
+function parseOAuthConfig(env: NodeJS.ProcessEnv, ownerToken: string | undefined, clientsFile: string): OAuthConfig {
   return {
     ownerToken: parseRequiredSecret(env.DEVSPACE_OAUTH_OWNER_TOKEN ?? ownerToken, "DEVSPACE_OAUTH_OWNER_TOKEN"),
     accessTokenTtlSeconds: parsePositiveInteger(
@@ -184,6 +185,7 @@ function parseOAuthConfig(env: NodeJS.ProcessEnv, ownerToken: string | undefined
       "DEVSPACE_OAUTH_REFRESH_TOKEN_TTL_SECONDS",
     ),
     scopes: parseStringList(env.DEVSPACE_OAUTH_SCOPES, ["devspace"]),
+    clientsFile,
     allowedRedirectHosts: parseStringList(env.DEVSPACE_OAUTH_ALLOWED_REDIRECT_HOSTS, [
       "chatgpt.com",
       "localhost",
@@ -201,7 +203,7 @@ function defaultWorktreeRoot(): string {
 }
 
 function defaultAgentDir(): string {
-  return join(homedir(), ".codex");
+  return join(homedir(), ".agents");
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
@@ -220,23 +222,43 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     ...(files.config.allowedHosts ?? []),
   ];
 
+  const stateDir = resolve(expandHomePath(env.DEVSPACE_STATE_DIR ?? files.config.stateDir ?? defaultStateDir()));
+
   return {
     host,
     port,
-    oauth: parseOAuthConfig(env, files.auth.ownerToken),
+    oauth: parseOAuthConfig(env, files.auth.ownerToken, join(stateDir, "oauth-clients.json")),
     allowedRoots: parseAllowedRoots(env.DEVSPACE_ALLOWED_ROOTS ?? files.config.allowedRoots),
+    configDir: files.dir,
     allowedHosts: parseAllowedHosts(env.DEVSPACE_ALLOWED_HOSTS, derivedAllowedHosts),
     publicBaseUrl,
     minimalTools: parseMinimalTools(env),
     toolNaming: parseToolNaming(env.DEVSPACE_TOOL_NAMING),
     widgets: parseWidgetMode(env.DEVSPACE_WIDGETS),
-    stateDir: resolve(expandHomePath(env.DEVSPACE_STATE_DIR ?? files.config.stateDir ?? defaultStateDir())),
+    stateDir,
     worktreeRoot: resolve(expandHomePath(env.DEVSPACE_WORKTREE_ROOT ?? files.config.worktreeRoot ?? defaultWorktreeRoot())),
     skillsEnabled: env.DEVSPACE_SKILLS === undefined ? true : parseBoolean(env.DEVSPACE_SKILLS),
     skillPaths: parsePathList(env.DEVSPACE_SKILL_PATHS),
     agentDir: resolve(expandHomePath(env.DEVSPACE_AGENT_DIR ?? files.config.agentDir ?? defaultAgentDir())),
     logging: parseLoggingConfig(env),
   };
+}
+
+export function currentAllowedRoots(
+  config: Pick<ServerConfig, "allowedRoots" | "configDir">,
+): string[] {
+  const roots = [...config.allowedRoots];
+  try {
+    const persistedRoots = loadDevspaceFiles({ DEVSPACE_CONFIG_DIR: config.configDir }).config.allowedRoots;
+    if (persistedRoots && persistedRoots.length > 0) {
+      roots.push(...parseAllowedRoots(persistedRoots));
+    }
+  } catch {
+    // Config-file additions are a convenience layer. The already-loaded roots
+    // remain authoritative if the config file is temporarily unreadable.
+  }
+
+  return Array.from(new Set(roots));
 }
 
 function parsePublicBaseUrl(value: string): string {

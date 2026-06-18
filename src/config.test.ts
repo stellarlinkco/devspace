@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { loadConfig } from "./config.js";
+import { currentAllowedRoots, loadConfig } from "./config.js";
 
 const emptyConfigDir = mkdtempSync(join(tmpdir(), "devspace-empty-config-test-"));
 const baseEnv = {
@@ -26,6 +26,11 @@ assert.equal(loadConfig({ ...baseEnv, DEVSPACE_MINIMAL_TOOLS: "1" }).minimalTool
 assert.equal(loadConfig(baseEnv).skillsEnabled, true);
 assert.equal(loadConfig({ ...baseEnv, DEVSPACE_SKILLS: "0" }).skillsEnabled, false);
 assert.equal(loadConfig({ ...baseEnv, DEVSPACE_SKILLS: "1" }).skillsEnabled, true);
+assert.equal(loadConfig(baseEnv).agentDir, join(homedir(), ".agents"));
+assert.equal(
+  loadConfig({ ...baseEnv, DEVSPACE_AGENT_DIR: "~/.agents" }).agentDir,
+  join(homedir(), ".agents"),
+);
 
 assert.throws(
   () => loadConfig({ ...baseEnv, DEVSPACE_WIDGETS: "invalid" }),
@@ -167,4 +172,18 @@ assert.deepEqual(fileConfig.allowedHosts, [
   "127.0.0.1",
   "::1",
   "devspace.example.com",
+]);
+
+const hotRoot = join(configDir, "hot-root");
+writeFileSync(
+  join(configDir, "config.json"),
+  JSON.stringify({
+    port: 8787,
+    allowedRoots: [process.cwd(), hotRoot],
+    publicBaseUrl: "https://devspace.example.com",
+  }),
+);
+assert.deepEqual(currentAllowedRoots(fileConfig), [
+  process.cwd(),
+  hotRoot,
 ]);

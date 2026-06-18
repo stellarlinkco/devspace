@@ -1,4 +1,6 @@
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { timingSafeEqual, randomBytes, randomUUID, createHash } from "node:crypto";
+import { dirname } from "node:path";
 import type { Response } from "express";
 import type { OAuthRegisteredClientsStore } from "@modelcontextprotocol/sdk/server/auth/clients.js";
 import type { OAuthServerProvider, AuthorizationParams } from "@modelcontextprotocol/sdk/server/auth/provider.js";
@@ -17,6 +19,7 @@ export interface OAuthConfig {
   refreshTokenTtlSeconds: number;
   scopes: string[];
   allowedRedirectHosts: string[];
+  clientsFile?: string;
 }
 
 interface AuthorizationCodeRecord {
@@ -141,7 +144,12 @@ function redirectHostAllowed(redirectUri: string, allowedHosts: string[]): boole
 export class InMemoryOAuthClientsStore implements OAuthRegisteredClientsStore {
   private readonly clients = new Map<string, OAuthClientInformationFull>();
 
-  constructor(private readonly allowedRedirectHosts: string[]) {}
+  constructor(
+    private readonly allowedRedirectHosts: string[],
+    private readonly clientsFile?: string,
+  ) {
+    this.loadClients();
+  }
 
   getClient(clientId: string): OAuthClientInformationFull | undefined {
     return this.clients.get(clientId);
@@ -164,7 +172,36 @@ export class InMemoryOAuthClientsStore implements OAuthRegisteredClientsStore {
       response_types: client.response_types ?? ["code"],
     };
     this.clients.set(registered.client_id, registered);
+    this.writeClients();
     return registered;
+  }
+
+  private loadClients(): void {
+    if (!this.clientsFile || !existsSync(this.clientsFile)) return;
+
+    try {
+      const parsed = JSON.parse(readFileSync(this.clientsFile, "utf8")) as { clients?: OAuthClientInformationFull[] };
+      for (const client of parsed.clients ?? []) {
+        if (!client.client_id || !Array.isArray(client.redirect_uris)) continue;
+        if (!client.redirect_uris.every((uri) => redirectHostAllowed(uri, this.allowedRedirectHosts))) continue;
+        this.clients.set(client.client_id, client);
+      }
+    } catch {
+      this.clients.clear();
+    }
+  }
+
+  private writeClients(): void {
+    if (!this.clientsFile) return;
+
+    const tempPath = `${this.clientsFile}.${process.pid}.tmp`;
+    mkdirSync(dirname(this.clientsFile), { recursive: true });
+    writeFileSync(
+      tempPath,
+      JSON.stringify({ clients: Array.from(this.clients.values()) }, null, 2) + "\n",
+      { mode: 0o600 },
+    );
+    renameSync(tempPath, this.clientsFile);
   }
 }
 
@@ -180,7 +217,7 @@ export class SingleUserOAuthProvider implements OAuthServerProvider {
     resourceServerUrl: URL,
   ) {
     this.resourceServerUrl = resourceUrlFromServerUrl(resourceServerUrl);
-    this.clientsStore = new InMemoryOAuthClientsStore(config.allowedRedirectHosts);
+    this.clientsStore = new InMemoryOAuthClientsStore(config.allowedRedirectHosts, config.clientsFile);
   }
 
   async authorize(

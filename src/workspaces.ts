@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
 import type { WorkspaceMode, WorkspaceStore } from "./workspace-store.js";
 import { mkdir, opendir, stat } from "node:fs/promises";
-import { dirname, join, relative, resolve, sep } from "node:path";
-import { loadProjectContextFiles } from "@earendil-works/pi-coding-agent";
-import type { ServerConfig } from "./config.js";
+import { join, relative, resolve, sep } from "node:path";
+import { currentAllowedRoots, type ServerConfig } from "./config.js";
 import { createManagedWorktree } from "./git-worktrees.js";
 import { assertAllowedPath, isPathInsideRoot, resolveAllowedPath } from "./roots.js";
 import {
@@ -161,7 +161,7 @@ export class WorkspaceRegistry {
   }
 
   private async openCheckoutWorkspace(path: string): Promise<WorkspaceContext> {
-    const root = assertAllowedPath(path, this.config.allowedRoots);
+    const root = assertAllowedPath(path, currentAllowedRoots(this.config));
     await mkdir(root, { recursive: true });
 
     const rootStats = await stat(root);
@@ -232,26 +232,29 @@ export class WorkspaceRegistry {
       if (!sourceRoot) {
         throw new Error(`Stored worktree workspace is missing sourceRoot: ${root}`);
       }
-      assertAllowedPath(sourceRoot, this.config.allowedRoots);
+      assertAllowedPath(sourceRoot, currentAllowedRoots(this.config));
       return assertAllowedPath(root, [this.config.worktreeRoot]);
     }
 
-    return assertAllowedPath(root, this.config.allowedRoots);
+    return assertAllowedPath(root, currentAllowedRoots(this.config));
   }
 
   private loadInitialAgentsFiles(root: string): LoadedAgentsFile[] {
-    const agentDir = resolve(this.config.agentDir);
+    const loadedFiles: LoadedAgentsFile[] = [];
+    const loadedPaths = new Set<string>();
+    const appendLoadedFile = (file: LoadedAgentsFile | undefined): void => {
+      if (!file) return;
+      const path = resolve(file.path);
+      if (loadedPaths.has(path)) return;
+      loadedPaths.add(path);
+      loadedFiles.push({ path, content: file.content });
+    };
 
-    return loadProjectContextFiles({ cwd: root, agentDir })
-      .filter((file) => {
-        const path = resolve(file.path);
-        if (isPathInsideRoot(path, agentDir)) return true;
-        return isPathInsideRoot(path, root) && dirname(path) === root;
-      })
-      .map((file) => ({
-        path: resolve(file.path),
-        content: file.content,
-      }));
+    appendLoadedFile(loadContextFileFromDir(resolve(this.config.agentDir)));
+    appendLoadedFile(loadContextFileFromDir(resolve(root, ".agents")));
+    appendLoadedFile(loadContextFileFromDir(root));
+
+    return loadedFiles;
   }
 
   private async findAvailableAgentsFiles(
@@ -273,7 +276,8 @@ export class WorkspaceRegistry {
   }
 }
 
-const CONTEXT_FILE_NAMES = new Set(["AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD"]);
+const CONTEXT_FILE_NAME_CANDIDATES = ["AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD"];
+const CONTEXT_FILE_NAMES = new Set(CONTEXT_FILE_NAME_CANDIDATES);
 const SKIPPED_CONTEXT_DIRS = new Set([
   ".git",
   ".hg",
@@ -286,6 +290,24 @@ const SKIPPED_CONTEXT_DIRS = new Set([
   ".turbo",
   ".cache",
 ]);
+
+function loadContextFileFromDir(directory: string): LoadedAgentsFile | undefined {
+  for (const filename of CONTEXT_FILE_NAME_CANDIDATES) {
+    const path = join(directory, filename);
+    if (!existsSync(path)) continue;
+
+    try {
+      return {
+        path: resolve(path),
+        content: readFileSync(path, "utf8"),
+      };
+    } catch {
+      continue;
+    }
+  }
+
+  return undefined;
+}
 
 export function formatAgentsPath(path: string, workspaceRoot: string | undefined): string {
   if (!workspaceRoot) return path.split(sep).join("/");

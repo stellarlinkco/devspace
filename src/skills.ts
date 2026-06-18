@@ -2,6 +2,7 @@ import { homedir } from "node:os";
 import { resolve, sep } from "node:path";
 import {
   loadSkills,
+  loadSkillsFromDir,
   type Skill,
   type LoadSkillsResult,
 } from "@earendil-works/pi-coding-agent";
@@ -22,12 +23,62 @@ export interface SkillReadResolution {
 export function loadWorkspaceSkills(config: ServerConfig, cwd: string): LoadedSkills {
   if (!config.skillsEnabled) return { skills: [], diagnostics: [] };
 
-  return loadSkills({
+  const projectAgentSkills = loadSkillsFromDir({
+    dir: resolve(cwd, ".agents", "skills"),
+    source: "project",
+  });
+  const configuredSkills = loadSkills({
     cwd,
     agentDir: config.agentDir,
     skillPaths: config.skillPaths,
     includeDefaults: true,
   });
+
+  return mergeSkills(projectAgentSkills, configuredSkills);
+}
+
+function mergeSkills(...results: LoadedSkills[]): LoadedSkills {
+  const skills: Skill[] = [];
+  const diagnostics: LoadedSkills["diagnostics"] = [];
+  const skillByName = new Map<string, Skill>();
+  const skillPaths = new Set<string>();
+
+  for (const result of results) {
+    diagnostics.push(...result.diagnostics);
+
+    for (const skill of result.skills) {
+      const skillPath = resolve(skill.filePath);
+      if (skillPaths.has(skillPath)) continue;
+
+      const existing = skillByName.get(skill.name);
+      if (existing) {
+        diagnostics.push({
+          type: "collision",
+          message: `name "${skill.name}" collision`,
+          path: skill.filePath,
+          collision: {
+            resourceType: "skill",
+            name: skill.name,
+            winnerPath: existing.filePath,
+            loserPath: skill.filePath,
+            winnerSource: skillSourceLabel(existing),
+            loserSource: skillSourceLabel(skill),
+          },
+        });
+        continue;
+      }
+
+      skillByName.set(skill.name, skill);
+      skillPaths.add(skillPath);
+      skills.push(skill);
+    }
+  }
+
+  return { skills, diagnostics };
+}
+
+export function skillSourceLabel(skill: Skill): string {
+  return skill.sourceInfo.scope ?? skill.sourceInfo.source;
 }
 
 export function resolveSkillReadPath(

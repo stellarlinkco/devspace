@@ -16,6 +16,8 @@ try {
   const agentDir = join(root, ".pi", "agent");
   await mkdir(agentDir, { recursive: true });
   await writeFile(join(agentDir, "AGENTS.md"), "global instructions\n");
+  await mkdir(join(root, ".agents"), { recursive: true });
+  await writeFile(join(root, ".agents", "AGENTS.md"), "workspace agent instructions\n");
   await writeFile(join(root, "AGENTS.md"), "root instructions\n");
   await mkdir(join(root, "nested"));
   await writeFile(join(root, "nested", "AGENTS.md"), "nested instructions\n");
@@ -28,13 +30,36 @@ try {
     DEVSPACE_OAUTH_OWNER_TOKEN: "test-owner-token-that-is-long-enough",
     PORT: "1",
   });
+
+  const dynamicRoot = `${root}-dynamic`;
+  const dynamicConfigDir = join(root, ".dynamic-config");
+  await mkdir(dynamicConfigDir, { recursive: true });
+  const dynamicConfig = loadConfig({
+    DEVSPACE_CONFIG_DIR: dynamicConfigDir,
+    DEVSPACE_ALLOWED_ROOTS: root,
+    DEVSPACE_WORKTREE_ROOT: join(root, ".devspace", "dynamic-worktrees"),
+    DEVSPACE_AGENT_DIR: agentDir,
+    DEVSPACE_OAUTH_OWNER_TOKEN: "test-owner-token-that-is-long-enough",
+    PORT: "1",
+  });
+  const dynamicRegistry = new WorkspaceRegistry(dynamicConfig);
+  await assert.rejects(
+    () => dynamicRegistry.openWorkspace(dynamicRoot),
+    /Path is outside allowed roots/,
+  );
+  await writeFile(
+    join(dynamicConfigDir, "config.json"),
+    JSON.stringify({ allowedRoots: [dynamicRoot] }),
+  );
+  const dynamicWorkspace = await dynamicRegistry.openWorkspace(dynamicRoot);
+  assert.equal(dynamicWorkspace.workspace.root, dynamicRoot);
   const registry = new WorkspaceRegistry(config);
   const { workspace, agentsFiles, availableAgentsFiles } = await registry.openWorkspace(root);
 
   assert.equal(workspace.mode, "checkout");
   assert.deepEqual(
     agentsFiles.map((file) => file.content),
-    ["global instructions\n", "root instructions\n"],
+    ["global instructions\n", "workspace agent instructions\n", "root instructions\n"],
   );
   assert.deepEqual(
     availableAgentsFiles.map((file) => file.path),
@@ -122,6 +147,7 @@ try {
     assert.equal(aliasWorkspace.workspace.sourceRoot, join(aliasRoot, "git-project"));
   }
 } finally {
+  await rm(`${root}-dynamic`, { recursive: true, force: true });
   await rm(root, { recursive: true, force: true });
 }
 

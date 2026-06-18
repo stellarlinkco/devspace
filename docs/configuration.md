@@ -83,18 +83,18 @@ MCP clients discover metadata from:
 | `changes` | Enables the aggregate `show_changes` tool and attaches widget UI to `open_workspace` and `show_changes`. |
 | `off` | Disables widget UI. |
 
-## Skills
+## Instructions and Skills
 
 | Variable | Purpose |
 | --- | --- |
 | `DEVSPACE_SKILLS` | Set to `0` to hide skills. Enabled by default. |
-| `DEVSPACE_AGENT_DIR` | Defaults to `~/.codex`. |
+| `DEVSPACE_AGENT_DIR` | Defaults to `~/.agents`. DevSpace appends `AGENTS.md` from this directory to MCP server instructions when present. |
 | `DEVSPACE_SKILL_PATHS` | Optional comma-separated skill directories. |
 
 Example:
 
 ```bash
-DEVSPACE_SKILL_PATHS="$HOME/.codex/skills,$HOME/.claude/skills" \
+DEVSPACE_SKILL_PATHS="~/.agents/skills,$HOME/.claude/skills" \
 npx @waishnav/devspace serve
 ```
 

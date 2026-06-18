@@ -60,20 +60,23 @@ Uncommitted source checkout changes are not copied into the managed worktree.
 DevSpace reports when the source checkout was dirty so the model can decide how
 to proceed with the user.
 
-## Project Instructions
+## Instructions
 
-When a workspace opens, DevSpace loads root-level instruction files:
+When the MCP server connects, DevSpace sends a short tool protocol first. If
+`DEVSPACE_AGENT_DIR/AGENTS.md` exists, DevSpace appends it after that protocol
+as global operator guidance. DevSpace tool security rules and allowed-root
+checks still win over any appended instruction.
 
+When a workspace opens, DevSpace loads project instruction files:
+
+- `.agents/AGENTS.md`
+- `.agents/AGENTS.MD`
+- `.agents/CLAUDE.md`
+- `.agents/CLAUDE.MD`
 - `AGENTS.md`
 - `AGENTS.MD`
 - `CLAUDE.md`
 - `CLAUDE.MD`
-
-Nested instruction files are returned as `availableAgentsFiles`. The model
-should read the relevant nested file before working under that directory.
-
-This keeps instructions explicit and inspectable instead of silently injecting
-new context during later tool calls.
 
 ## Skills
 
@@ -81,8 +84,9 @@ Skills are enabled by default for coding-agent workflows.
 
 DevSpace discovers skills from:
 
-- `DEVSPACE_AGENT_DIR`, which defaults to `~/.codex`
+- project `.agents/skills`
 - project `.pi/skills`
+- `DEVSPACE_AGENT_DIR`, which defaults to `~/.agents`
 - optional paths from `DEVSPACE_SKILL_PATHS`
 
 When `open_workspace` returns matching skills, the model should read the
