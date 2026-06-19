@@ -1289,12 +1289,12 @@ function createMcpServer(
 }
 
 export function createServer(config = loadConfig()): RunningServer {
-  const allowedHosts = config.allowedHosts.includes("*")
-    ? undefined
+  const hostAllowlist = config.allowedHosts.includes("*")
+    ? ["localhost", "127.0.0.1", "::1", config.host, new URL(config.publicBaseUrl).hostname]
     : Array.from(new Set([config.host, ...config.allowedHosts]));
   const app = createMcpExpressApp({
     host: config.host,
-    ...(allowedHosts ? { allowedHosts } : {}),
+    allowedHosts: hostAllowlist,
   });
   const transports = new Map<string, Transport>();
   const mcpUrl = new URL("/mcp", config.publicBaseUrl);
@@ -1309,9 +1309,13 @@ export function createServer(config = loadConfig()): RunningServer {
   const workspaces = new WorkspaceRegistry(config, workspaceStore);
   const reviewCheckpoints = createReviewCheckpointManager();
 
-  if (config.logging.trustProxy) {
+  // Auto-enable trust proxy when tunnel is active — required for correct
+  // X-Forwarded-For handling (express-rate-limit crashes without it).
+  if (config.logging.trustProxy || config.tunnel.enabled) {
     app.set("trust proxy", true);
   }
+
+
 
   app.use((req, res, next) => {
     const requestId = randomUUID();
@@ -1335,6 +1339,11 @@ export function createServer(config = loadConfig()): RunningServer {
 
     next();
   });
+
+  app.get("/healthz", (_req, res) => {
+    res.json({ ok: true, name: "devspace" });
+  });
+
 
   app.use(
     mcpAuthRouter({
@@ -1362,9 +1371,6 @@ export function createServer(config = loadConfig()): RunningServer {
     }),
   );
 
-  app.get("/healthz", (_req, res) => {
-    res.json({ ok: true, name: "devspace" });
-  });
 
   app.all("/mcp", async (req, res) => {
     const requestId = res.locals.requestId as string | undefined;

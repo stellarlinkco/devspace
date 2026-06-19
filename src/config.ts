@@ -3,6 +3,7 @@ import { join, resolve } from "node:path";
 import { expandHomePath } from "./roots.js";
 import type { LoggingConfig, LogFormat, LogLevel } from "./logger.js";
 import type { OAuthConfig } from "./oauth-provider.js";
+import type { TunnelSettings } from "./tunnel.js";
 import { loadDevspaceFiles } from "./user-config.js";
 
 export type ToolNamingMode = "legacy" | "short";
@@ -26,6 +27,7 @@ export interface ServerConfig {
   skillsEnabled: boolean;
   skillPaths: string[];
   agentDir: string;
+  tunnel: TunnelSettings;
   logging: LoggingConfig;
 }
 
@@ -78,6 +80,50 @@ function normalizeAllowedHosts(rawHosts: string[], derivedHosts: string[]): stri
 
 function parseBoolean(value: string | undefined): boolean {
   return ["1", "true", "yes", "on"].includes(value?.toLowerCase() ?? "");
+}
+
+function parseTunnelConfig(
+  env: NodeJS.ProcessEnv,
+  files: { config: { tunnel?: Record<string, unknown> } },
+  localPort: number,
+): TunnelSettings {
+  const ft = (files.config.tunnel ?? {}) as Record<string, unknown>;
+
+  const enabled = env.DEVSPACE_TUNNEL_ENABLED !== undefined
+    ? parseBoolean(env.DEVSPACE_TUNNEL_ENABLED)
+    : (ft.enabled as boolean | undefined) ?? false;
+
+  if (!enabled) {
+    return {
+      enabled: false,
+      type: "frp",
+      frp: { serverAddr: "127.0.0.1", serverPort: 7000, tls: false, remotePort: 0, localPort, localIp: "127.0.0.1" },
+    };
+  }
+
+  const ff = (ft.frp ?? {}) as Record<string, unknown>;
+  const type = (env.DEVSPACE_TUNNEL_TYPE ?? ft.type ?? "frp") as "frp";
+
+  const frp = {
+    serverAddr: (env.DEVSPACE_TUNNEL_FRP_SERVER_ADDR ?? ff.serverAddr ?? "127.0.0.1") as string,
+    serverPort: parsePort((env.DEVSPACE_TUNNEL_FRP_SERVER_PORT ?? ff.serverPort ?? 7000) as string | number | undefined),
+    token: (env.DEVSPACE_TUNNEL_FRP_TOKEN ?? ff.token) as string | undefined,
+    tls: env.DEVSPACE_TUNNEL_FRP_TLS !== undefined
+      ? parseBoolean(env.DEVSPACE_TUNNEL_FRP_TLS)
+      : (ff.tls as boolean | undefined) ?? false,
+    remotePort: parsePort((env.DEVSPACE_TUNNEL_FRP_REMOTE_PORT ?? ff.remotePort ?? 0) as string | number | undefined),
+    localPort: env.DEVSPACE_TUNNEL_FRP_LOCAL_PORT !== undefined
+      ? parsePort(env.DEVSPACE_TUNNEL_FRP_LOCAL_PORT)
+      : localPort,
+    localIp: (env.DEVSPACE_TUNNEL_FRP_LOCAL_IP ?? ff.localIp ?? "127.0.0.1") as string,
+  };
+
+  return {
+    enabled,
+    type,
+    frp,
+    frpcPath: (env.DEVSPACE_FRPC_PATH ?? ft.frpcPath) as string | undefined,
+  };
 }
 
 function parseMinimalTools(env: NodeJS.ProcessEnv): boolean {
@@ -240,6 +286,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     skillsEnabled: env.DEVSPACE_SKILLS === undefined ? true : parseBoolean(env.DEVSPACE_SKILLS),
     skillPaths: parsePathList(env.DEVSPACE_SKILL_PATHS),
     agentDir: resolve(expandHomePath(env.DEVSPACE_AGENT_DIR ?? files.config.agentDir ?? defaultAgentDir())),
+    tunnel: parseTunnelConfig(env, files, port),
     logging: parseLoggingConfig(env),
   };
 }

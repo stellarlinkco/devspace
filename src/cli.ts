@@ -14,6 +14,7 @@ import {
   type DevspaceUserConfig,
 } from "./user-config.js";
 import { expandHomePath } from "./roots.js";
+import { TunnelManager } from "./tunnel.js";
 
 type Command = "serve" | "init" | "doctor" | "config" | "help";
 const require = createRequire(import.meta.url);
@@ -115,7 +116,7 @@ async function runInit({ force }: { force: boolean }): Promise<void> {
       ].join("\n"),
       "Public URL required",
     );
-    const publicBaseUrl = normalizePublicBaseUrl(await textPrompt({
+    let publicBaseUrl = normalizePublicBaseUrl(await textPrompt({
       message: files.config.publicBaseUrl
         ? `What is the public base URL? Press Enter to keep ${files.config.publicBaseUrl}`
         : "What is the public base URL?",
@@ -124,11 +125,81 @@ async function runInit({ force }: { force: boolean }): Promise<void> {
       validate: validateRequiredPublicBaseUrl,
     }));
 
+    // ── FRP Tunnel ───────────────────────────────────────────────────────
+    const existingTunnel = files.config.tunnel;
+    const existingFrp = existingTunnel?.frp;
+    let tunnelConfig: DevspaceUserConfig["tunnel"] | undefined;
+
+    const enableTunnel = await prompts.confirm({
+      message: "Enable FRP tunnel for intranet penetration?",
+      initialValue: existingTunnel?.enabled ?? false,
+    });
+
+    if (enableTunnel === true) {
+      const frpServerAddr = await textPrompt({
+        message: "FRP server address:",
+        placeholder: existingFrp?.serverAddr ?? "129.204.158.228",
+        defaultValue: existingFrp?.serverAddr ?? "129.204.158.228",
+      });
+      const frpServerPort = await textPrompt({
+        message: "FRP server port:",
+        placeholder: String(existingFrp?.serverPort ?? 7000),
+        defaultValue: String(existingFrp?.serverPort ?? 7000),
+        validate: validatePort,
+      });
+      const frpToken = await textPrompt({
+        message: "FRP auth token:",
+        placeholder: existingFrp?.token ? "****" : "",
+        defaultValue: existingFrp?.token ?? "",
+      });
+      const frpTls = await prompts.confirm({
+        message: "Enable TLS for FRP connection?",
+        initialValue: existingFrp?.tls ?? true,
+      });
+      const frpRemotePort = await textPrompt({
+        message: "Remote port on FRP server:",
+        placeholder: String(existingFrp?.remotePort ?? 18777),
+        defaultValue: String(existingFrp?.remotePort ?? 18777),
+        validate: validatePort,
+      });
+      prompts.note(
+        "Caddy on the remote server will route this domain to the FRP port.\nExample: devspace.stellarlink.co",
+        "Tunnel domain",
+      );
+      const domain = await textPrompt({
+        message: "Domain name for this tunnel:",
+        placeholder: "devspace.stellarlink.co",
+        defaultValue: "",
+      });
+
+      tunnelConfig = {
+        enabled: true,
+        type: "frp",
+        frp: {
+          serverAddr: frpServerAddr,
+          serverPort: Number(frpServerPort),
+          token: frpToken || undefined,
+          tls: frpTls !== false,
+          remotePort: Number(frpRemotePort),
+        },
+      };
+
+      // Derive publicBaseUrl from domain if one was provided
+      if (domain && domain.trim()) {
+        const derivedUrl = `https://${domain.trim()}`;
+        const defaultLocal = `http://127.0.0.1:${port}`;
+        if (!publicBaseUrl || publicBaseUrl === defaultLocal) {
+          publicBaseUrl = derivedUrl;
+        }
+      }
+    }
+
     const config: DevspaceUserConfig = {
       host: files.config.host ?? "127.0.0.1",
       port,
       allowedRoots,
       publicBaseUrl,
+      ...(tunnelConfig ? { tunnel: tunnelConfig } : {}),
     };
     const auth = {
       ownerToken: files.auth.ownerToken ?? generateOwnerToken(),
@@ -175,9 +246,21 @@ async function serve(): Promise<void> {
       ].join("\n"),
     );
   }
-
   const { createServer } = await import("./server.js");
   const config = loadConfig();
+
+  // ── Tunnel ──────────────────────────────────────────────────────────────
+  let tunnel: TunnelManager | null = null;
+  if (config.tunnel.enabled) {
+    tunnel = new TunnelManager(config.tunnel, config.logging);
+    const status = await tunnel.start();
+    if (status.active) {
+      console.log(`frpc tunnel established → ${config.publicBaseUrl}`);
+    } else {
+      console.warn("frpc tunnel could not be started — continuing without tunnel");
+    }
+  }
+
   const { app } = createServer(config);
   const httpServer = app.listen(config.port, config.host, () => {
     console.log(`devspace listening on http://${config.host}:${config.port}/mcp`);
@@ -192,7 +275,16 @@ async function serve(): Promise<void> {
   });
 
   const shutdown = () => {
-    httpServer.close(() => process.exit(0));
+    const cleanup = async () => {
+      if (tunnel) await tunnel.stop();
+      // Force exit after 3s if httpServer.close() callback doesn't fire
+      const forceExit = setTimeout(() => process.exit(0), 3000);
+      httpServer.close(() => {
+        clearTimeout(forceExit);
+        process.exit(0);
+      });
+    };
+    cleanup();
   };
   process.once("SIGINT", shutdown);
   process.once("SIGTERM", shutdown);

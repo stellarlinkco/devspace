@@ -18,6 +18,20 @@ export interface DevspaceUserConfig {
   stateDir?: string;
   worktreeRoot?: string;
   agentDir?: string;
+  tunnel?: {
+    enabled?: boolean;
+    type?: "frp";
+    frpcPath?: string;
+    frp?: {
+      serverAddr?: string;
+      serverPort?: number;
+      token?: string;
+      tls?: boolean;
+      remotePort?: number;
+      localPort?: number;
+      localIp?: string;
+    };
+  };
 }
 
 export interface DevspaceAuthConfig {
