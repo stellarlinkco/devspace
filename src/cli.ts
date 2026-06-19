@@ -1,7 +1,11 @@
 #!/usr/bin/env node
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
 import { stdin as input, stdout as output } from "node:process";
-import { resolve } from "node:path";
+import { spawn } from "node:child_process";
+import { createInterface } from "node:readline";
 import * as prompts from "@clack/prompts";
 import { getShellConfig } from "@earendil-works/pi-coding-agent";
 import { satisfies } from "semver";
@@ -13,23 +17,41 @@ import {
   writeDevspaceConfig,
   type DevspaceUserConfig,
 } from "./user-config.js";
+
+const DAEMON_PID_FILE = join(homedir(), ".devspace", "devspace.pid");
+const DAEMON_LOG_FILE = join(homedir(), ".devspace", "devspace.log");
 import { expandHomePath } from "./roots.js";
 import { TunnelManager } from "./tunnel.js";
 
-type Command = "serve" | "init" | "doctor" | "config" | "help";
+type Command = "serve" | "stop" | "init" | "doctor" | "config" | "help";
 const require = createRequire(import.meta.url);
 const SUPPORTED_NODE_RANGE = ">=20.12 <27";
-
 async function main(argv: string[]): Promise<void> {
   assertSupportedNode();
 
   const [rawCommand, ...args] = argv;
+
+  // --daemon-child is internal: redirect stdio and run as daemon child
+  if (rawCommand === "--daemon-child") {
+    await runAsDaemonChild(args);
+    return;
+  }
+
   const command = normalizeCommand(rawCommand);
 
   switch (command) {
-    case "serve":
+    case "serve": {
+      const daemon = args.includes("--daemon") || args.includes("-d");
       await ensureConfigured();
-      await serve();
+      if (daemon) {
+        await daemonize();
+      } else {
+        await serve();
+      }
+      return;
+    }
+    case "stop":
+      await stopDaemon();
       return;
     case "init":
       await runInit({ force: args.includes("--force") });
@@ -48,10 +70,109 @@ async function main(argv: string[]): Promise<void> {
 
 function normalizeCommand(command: string | undefined): Command {
   if (!command || command === "serve" || command === "start") return "serve";
-  if (command === "init" || command === "doctor" || command === "config") return command;
+  if (command === "stop" || command === "init" || command === "doctor" || command === "config") return command;
   if (command === "help" || command === "--help" || command === "-h") return "help";
   throw new Error(`Unknown command: ${command}`);
 }
+
+// ── Daemon management ─────────────────────────────────────────────────────
+
+function readPid(): number | null {
+  try {
+    const raw = readFileSync(DAEMON_PID_FILE, "utf-8").trim();
+    const pid = Number(raw);
+    return Number.isInteger(pid) && pid > 0 ? pid : null;
+  } catch {
+    return null;
+  }
+}
+
+function isProcessAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function daemonize(): Promise<void> {
+  const existingPid = readPid();
+  if (existingPid && isProcessAlive(existingPid)) {
+    console.log(`devspace is already running (PID ${existingPid})`);
+    console.log(`Use 'devspace stop' to stop it first.`);
+    process.exit(1);
+  }
+
+  // Resolve the current script path
+  const entrypoint = process.argv[1];
+  const childArgs = ["--daemon-child", ...process.argv.slice(2).filter(a => a !== "--daemon" && a !== "-d")];
+  const child = spawn(process.execPath, [entrypoint, ...childArgs], {
+    detached: true,
+    stdio: ["ignore", "ignore", "ignore"],
+    env: { ...process.env },
+  });
+
+  child.unref();
+
+  writeFileSync(DAEMON_PID_FILE, String(child.pid), { mode: 0o600 });
+  console.log(`devspace daemon started (PID ${child.pid})`);
+  console.log(`Logs: ${DAEMON_LOG_FILE}`);
+}
+
+async function stopDaemon(): Promise<void> {
+  const pid = readPid();
+  if (!pid) {
+    console.log("devspace is not running (no PID file)");
+    return;
+  }
+
+  if (!isProcessAlive(pid)) {
+    console.log(`devspace PID ${pid} is not alive — removing stale PID file`);
+    unlinkSync(DAEMON_PID_FILE);
+    return;
+  }
+
+  process.kill(pid, "SIGTERM");
+  console.log(`Sent SIGTERM to PID ${pid} — waiting for shutdown...`);
+
+  // Wait up to 5s for graceful shutdown
+  for (let i = 0; i < 50; i++) {
+    await new Promise(r => setTimeout(r, 100));
+    if (!isProcessAlive(pid)) {
+      console.log("devspace stopped");
+      try { unlinkSync(DAEMON_PID_FILE); } catch { /* ok */ }
+      return;
+    }
+  }
+
+  // Force kill
+  console.log("Graceful shutdown timed out — force killing");
+  try { process.kill(pid, "SIGKILL"); } catch { /* ok */ }
+  try { unlinkSync(DAEMON_PID_FILE); } catch { /* ok */ }
+  console.log("devspace stopped (forced)");
+}
+
+async function runAsDaemonChild(args: string[]): Promise<void> {
+  // Reopen stdout/stderr to log file
+  const { mkdirSync, createWriteStream } = await import("node:fs");
+  mkdirSync(join(homedir(), ".devspace"), { recursive: true });
+
+  const logStream = createWriteStream(DAEMON_LOG_FILE, { flags: "a" });
+  process.stdout.write = logStream.write.bind(logStream) as typeof process.stdout.write;
+  process.stderr.write = logStream.write.bind(logStream) as typeof process.stderr.write;
+
+  // Run the actual serve command
+  const [rawCommand, ...rest] = args;
+  const command = normalizeCommand(rawCommand);
+  if (command === "serve") {
+    await ensureConfigured();
+    await serve();
+  } else if (command === "stop") {
+    await stopDaemon();
+  }
+}
+
 
 async function ensureConfigured(): Promise<void> {
   const files = loadDevspaceFiles();
@@ -314,7 +435,7 @@ async function runDoctor(): Promise<void> {
 }
 
 function runConfigCommand(args: string[]): void {
-  const [subcommand, key, ...rest] = args;
+  const [subcommand, key, value, ...rest] = args;
   const files = loadDevspaceFiles();
 
   if (!subcommand || subcommand === "get") {
@@ -328,11 +449,6 @@ function runConfigCommand(args: string[]): void {
     return;
   }
 
-  if (subcommand !== "set") {
-    throw new Error(`Unknown config command: ${subcommand}`);
-  }
-
-  const value = rest.join(" ").trim();
   if (key === "publicBaseUrl") {
     if (!value) {
       throw new Error("Missing publicBaseUrl value.");
