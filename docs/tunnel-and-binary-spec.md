@@ -35,7 +35,7 @@
 | 可用远程端口：18788、18880、9922 | `frps-geo.toml` allowPorts |
 | Caddy 已路由 `geo.stellarlink.co` → :18080 | `/etc/caddy/Caddyfile` |
 | 白名单热加载：`currentAllowedRoots()` 每次读文件 | `src/config.ts:247-262` |
-| 项目用 `Promise.withResolvers()` 规则 | rule://ts-promise-with-resolvers |
+| Deferred promise helper must support Node ≥20.12 | `src/tunnel.ts:createDeferred()` |
 | Node ≥20.12，ESM，TypeScript 6.x | `package.json` |
 
 ## Terms / Assumptions
@@ -94,7 +94,7 @@ export class TunnelManager {
 ```
 
 **关键模式**:
-- 使用 `Promise.withResolvers()` 等待进程就绪
+- 使用本地 `createDeferred()` 等待进程就绪，避免在 Node 20.12 支持范围内依赖较新的 `Promise.withResolvers()`
 - 使用 `logEvent(config.logging, ...)` 输出日志
 - frpc 的 stderr 以 `warn` 级别记录，stdout 以 `debug` 级别
 - 指数退避重置在成功运行 30s 后

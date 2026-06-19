@@ -16,6 +16,7 @@ export interface ServerConfig {
   port: number;
   oauth: OAuthConfig;
   allowedRoots: string[];
+  allowedRootsFromEnv: boolean;
   configDir: string;
   allowedHosts: string[];
   publicBaseUrl: string;
@@ -82,10 +83,16 @@ function parseBoolean(value: string | undefined): boolean {
   return ["1", "true", "yes", "on"].includes(value?.toLowerCase() ?? "");
 }
 
+function parseTunnelType(value: unknown): "frp" {
+  if (value === undefined || value === "frp") return "frp";
+  throw new Error(`Invalid DEVSPACE_TUNNEL_TYPE: ${String(value)}`);
+}
+
 function parseTunnelConfig(
   env: NodeJS.ProcessEnv,
   files: { config: { tunnel?: Record<string, unknown> } },
   localPort: number,
+  configDir: string,
 ): TunnelSettings {
   const ft = (files.config.tunnel ?? {}) as Record<string, unknown>;
 
@@ -93,16 +100,18 @@ function parseTunnelConfig(
     ? parseBoolean(env.DEVSPACE_TUNNEL_ENABLED)
     : (ft.enabled as boolean | undefined) ?? false;
 
+  const tunnelConfigDir = join(configDir, "frpc");
   if (!enabled) {
     return {
       enabled: false,
       type: "frp",
       frp: { serverAddr: "127.0.0.1", serverPort: 7000, tls: false, remotePort: 0, localPort, localIp: "127.0.0.1" },
+      configDir: tunnelConfigDir,
     };
   }
 
   const ff = (ft.frp ?? {}) as Record<string, unknown>;
-  const type = (env.DEVSPACE_TUNNEL_TYPE ?? ft.type ?? "frp") as "frp";
+  const type = parseTunnelType(env.DEVSPACE_TUNNEL_TYPE ?? ft.type ?? "frp");
 
   const frp = {
     serverAddr: (env.DEVSPACE_TUNNEL_FRP_SERVER_ADDR ?? ff.serverAddr ?? "127.0.0.1") as string,
@@ -111,10 +120,10 @@ function parseTunnelConfig(
     tls: env.DEVSPACE_TUNNEL_FRP_TLS !== undefined
       ? parseBoolean(env.DEVSPACE_TUNNEL_FRP_TLS)
       : (ff.tls as boolean | undefined) ?? false,
-    remotePort: parsePort((env.DEVSPACE_TUNNEL_FRP_REMOTE_PORT ?? ff.remotePort ?? 0) as string | number | undefined),
+    remotePort: parsePort((env.DEVSPACE_TUNNEL_FRP_REMOTE_PORT ?? ff.remotePort ?? 18777) as string | number | undefined),
     localPort: env.DEVSPACE_TUNNEL_FRP_LOCAL_PORT !== undefined
       ? parsePort(env.DEVSPACE_TUNNEL_FRP_LOCAL_PORT)
-      : localPort,
+      : parsePort((ff.localPort ?? localPort) as string | number | undefined),
     localIp: (env.DEVSPACE_TUNNEL_FRP_LOCAL_IP ?? ff.localIp ?? "127.0.0.1") as string,
   };
 
@@ -123,6 +132,7 @@ function parseTunnelConfig(
     type,
     frp,
     frpcPath: (env.DEVSPACE_FRPC_PATH ?? ft.frpcPath) as string | undefined,
+    configDir: tunnelConfigDir,
   };
 }
 
@@ -275,6 +285,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     port,
     oauth: parseOAuthConfig(env, files.auth.ownerToken, join(stateDir, "oauth-clients.json")),
     allowedRoots: parseAllowedRoots(env.DEVSPACE_ALLOWED_ROOTS ?? files.config.allowedRoots),
+    allowedRootsFromEnv: env.DEVSPACE_ALLOWED_ROOTS !== undefined,
     configDir: files.dir,
     allowedHosts: parseAllowedHosts(env.DEVSPACE_ALLOWED_HOSTS, derivedAllowedHosts),
     publicBaseUrl,
@@ -286,26 +297,28 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     skillsEnabled: env.DEVSPACE_SKILLS === undefined ? true : parseBoolean(env.DEVSPACE_SKILLS),
     skillPaths: parsePathList(env.DEVSPACE_SKILL_PATHS),
     agentDir: resolve(expandHomePath(env.DEVSPACE_AGENT_DIR ?? files.config.agentDir ?? defaultAgentDir())),
-    tunnel: parseTunnelConfig(env, files, port),
+    tunnel: parseTunnelConfig(env, files, port, files.dir),
     logging: parseLoggingConfig(env),
   };
 }
 
 export function currentAllowedRoots(
-  config: Pick<ServerConfig, "allowedRoots" | "configDir">,
+  config: Pick<ServerConfig, "allowedRoots" | "configDir" | "allowedRootsFromEnv">,
 ): string[] {
-  const roots = [...config.allowedRoots];
+  if (config.allowedRootsFromEnv) {
+    return Array.from(new Set(config.allowedRoots));
+  }
+
   try {
     const persistedRoots = loadDevspaceFiles({ DEVSPACE_CONFIG_DIR: config.configDir }).config.allowedRoots;
     if (persistedRoots && persistedRoots.length > 0) {
-      roots.push(...parseAllowedRoots(persistedRoots));
+      return Array.from(new Set(parseAllowedRoots(persistedRoots)));
     }
   } catch {
-    // Config-file additions are a convenience layer. The already-loaded roots
-    // remain authoritative if the config file is temporarily unreadable.
+    // If hot-reload cannot read persisted config, keep the already-loaded roots.
   }
 
-  return Array.from(new Set(roots));
+  return Array.from(new Set(config.allowedRoots));
 }
 
 function parsePublicBaseUrl(value: string): string {

@@ -24,6 +24,7 @@ export interface TunnelSettings {
   type: TunnelType;
   frp: FrpTunnelConfig;
   frpcPath?: string;
+  configDir?: string;
 }
 
 export interface TunnelStatus {
@@ -40,6 +41,24 @@ const SHUTDOWN_TIMEOUT_MS = 5000;
 const RESTART_RESET_MS = 30_000;
 const MAX_BACKOFF_MS = 60_000;
 
+function createDeferred<T>(): {
+  promise: Promise<T>;
+  resolve: (value: T | PromiseLike<T>) => void;
+  reject: (reason?: unknown) => void;
+} {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise;
+    reject = rejectPromise;
+  });
+  return { promise, resolve, reject };
+}
+
+function tomlString(value: string): string {
+  return JSON.stringify(value);
+}
+
 // ── TunnelManager ───────────────────────────────────────────────────────────
 
 export class TunnelManager {
@@ -53,9 +72,7 @@ export class TunnelManager {
     private readonly settings: TunnelSettings,
     private readonly logging: LoggingConfig,
   ) {
-    this.#configDir = settings.frpcPath
-      ? join(settings.frpcPath, "..")
-      : FRPC_CONFIG_DIR;
+    this.#configDir = settings.configDir ?? FRPC_CONFIG_DIR;
   }
 
   // ── Public API ──────────────────────────────────────────────────────────
@@ -69,12 +86,20 @@ export class TunnelManager {
       return { active: false, type: this.settings.type, pid: null, remoteAddr: null };
     }
 
-    const configPath = this.#writeConfig();
-    logEvent(this.logging, "info", "tunnel_config_written", { configPath });
+    let status: TunnelStatus;
+    try {
+      const configPath = this.#writeConfig();
+      logEvent(this.logging, "info", "tunnel_config_written", { configPath });
 
-    await this.#spawnAndWait(frpcPath, configPath);
-
-    const status = this.status();
+      await this.#spawnAndWait(frpcPath, configPath);
+      status = this.status();
+    } catch (error) {
+      logEvent(this.logging, "error", "tunnel_start_failed", {
+        message: error instanceof Error ? error.message : String(error),
+      });
+      await this.stop();
+      return { active: false, type: this.settings.type, pid: null, remoteAddr: null };
+    }
     if (status.active) {
       logEvent(this.logging, "info", "tunnel_started", {
         pid: status.pid,
@@ -92,8 +117,12 @@ export class TunnelManager {
 
     const child = this.#child;
     if (!child || child.exitCode !== null) return;
+    if (child.pid === undefined) {
+      this.#child = null;
+      return;
+    }
 
-    const { promise, resolve } = Promise.withResolvers<void>();
+    const { promise, resolve } = createDeferred<void>();
     const killTimer = setTimeout(() => {
       logEvent(this.logging, "warn", "tunnel_force_kill", {
         pid: child.pid,
@@ -159,13 +188,13 @@ export class TunnelManager {
 
     // Build TOML manually to avoid an extra dependency for 10 lines.
     const lines: string[] = [
-      `serverAddr = "${serverAddr}"`,
+      `serverAddr = ${tomlString(serverAddr)}`,
       `serverPort = ${serverPort}`,
     ];
 
     if (token) {
       lines.push("auth.method = \"token\"");
-      lines.push(`auth.token = "${token}"`);
+      lines.push(`auth.token = ${tomlString(token)}`);
     }
 
     if (tls) {
@@ -176,7 +205,7 @@ export class TunnelManager {
     lines.push("[[proxies]]");
     lines.push(`name = "devspace-${process.pid}"`);
     lines.push('type = "tcp"');
-    lines.push(`localIP = "${localIp}"`);
+    lines.push(`localIP = ${tomlString(localIp)}`);
     lines.push(`localPort = ${localPort}`);
     lines.push(`remotePort = ${remotePort}`);
 
@@ -188,7 +217,7 @@ export class TunnelManager {
   // ── Private: process lifecycle ──────────────────────────────────────────
 
   #spawnAndWait(frpcPath: string, configPath: string): Promise<void> {
-    const { promise, resolve, reject } = Promise.withResolvers<void>();
+    const { promise, resolve, reject } = createDeferred<void>();
 
     const child = spawn(frpcPath, ["-c", configPath], {
       stdio: ["ignore", "pipe", "pipe"],

@@ -1289,12 +1289,12 @@ function createMcpServer(
 }
 
 export function createServer(config = loadConfig()): RunningServer {
-  const hostAllowlist = config.allowedHosts.includes("*")
-    ? ["localhost", "127.0.0.1", "::1", config.host, new URL(config.publicBaseUrl).hostname]
+  const allowedHosts = config.allowedHosts.includes("*")
+    ? undefined
     : Array.from(new Set([config.host, ...config.allowedHosts]));
   const app = createMcpExpressApp({
     host: config.host,
-    allowedHosts: hostAllowlist,
+    ...(allowedHosts ? { allowedHosts } : {}),
   });
   const transports = new Map<string, Transport>();
   const mcpUrl = new URL("/mcp", config.publicBaseUrl);

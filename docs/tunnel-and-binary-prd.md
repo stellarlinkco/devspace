@@ -80,7 +80,7 @@ DevSpace 当前仅支持通过 Cloudflare Tunnel 等外部工具暴露公网地�
 - 远程 Caddy 路由基于域名 → 127.0.0.1:port
 - 可用远程端口：18788、18880、9922（推荐 18788 给 devspace）
 - Node.js ≥20.12，TypeScript 6.x，ESM only
-- 项目规则：使用 `Promise.withResolvers()` 而非 `new Promise(executor)`
+- Deferred promise handling must stay compatible with Node.js ≥20.12; do not depend on newer runtime-only APIs without raising `engines.node`.
 
 ## Out of Scope
 

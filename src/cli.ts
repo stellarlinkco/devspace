@@ -1,15 +1,14 @@
 #!/usr/bin/env node
-import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { stdin as input, stdout as output } from "node:process";
-import { spawn } from "node:child_process";
-import { createInterface } from "node:readline";
 import * as prompts from "@clack/prompts";
 import { getShellConfig } from "@earendil-works/pi-coding-agent";
 import { satisfies } from "semver";
-import { currentAllowedRoots, loadConfig } from "./config.js";
+import { currentAllowedRoots, loadConfig, type ServerConfig } from "./config.js";
 import {
   generateOwnerToken,
   loadDevspaceFiles,
@@ -18,8 +17,11 @@ import {
   type DevspaceUserConfig,
 } from "./user-config.js";
 
-const DAEMON_PID_FILE = join(homedir(), ".devspace", "devspace.pid");
-const DAEMON_LOG_FILE = join(homedir(), ".devspace", "devspace.log");
+const DAEMON_DIR = join(homedir(), ".devspace");
+const DAEMON_PID_FILE = join(DAEMON_DIR, "devspace.pid");
+const DAEMON_LOG_FILE = join(DAEMON_DIR, "devspace.log");
+const DAEMON_READY_TIMEOUT_MS = 10_000;
+const DAEMON_READY_POLL_MS = 100;
 import { expandHomePath } from "./roots.js";
 import { TunnelManager } from "./tunnel.js";
 
@@ -96,13 +98,80 @@ function isProcessAlive(pid: number): boolean {
   }
 }
 
+function isDevspaceDaemonProcess(pid: number): boolean {
+  if (!isProcessAlive(pid)) return false;
+
+  const command = processCommandLine(pid);
+  return Boolean(command?.includes("--daemon-child") && command.includes("devspace"));
+}
+
+function processCommandLine(pid: number): string | undefined {
+  try {
+    if (process.platform === "win32") {
+      return execFileSync(
+        "powershell.exe",
+        [
+          "-NoProfile",
+          "-Command",
+          `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CommandLine`,
+        ],
+        { encoding: "utf8" },
+      );
+    }
+
+    return execFileSync("ps", ["-p", String(pid), "-o", "command="], {
+      encoding: "utf8",
+    });
+  } catch {
+    return undefined;
+  }
+}
+
+function localHealthUrl(config: Pick<ServerConfig, "host" | "port">): string {
+  const host = config.host === "0.0.0.0"
+    ? "127.0.0.1"
+    : config.host === "::"
+      ? "[::1]"
+      : config.host.includes(":") && !config.host.startsWith("[")
+        ? `[${config.host}]`
+        : config.host;
+  return `http://${host}:${config.port}/healthz`;
+}
+
+async function waitForDaemonReady(pid: number, healthUrl: string): Promise<void> {
+  const deadline = Date.now() + DAEMON_READY_TIMEOUT_MS;
+  let lastError: string | undefined;
+
+  while (Date.now() < deadline) {
+    if (!isProcessAlive(pid)) {
+      throw new Error("daemon process exited before becoming ready");
+    }
+
+    try {
+      const response = await fetch(healthUrl);
+      if (response.ok) return;
+      lastError = `health check returned HTTP ${response.status}`;
+    } catch (error) {
+      lastError = error instanceof Error ? error.message : String(error);
+    }
+
+    await new Promise((resolve) => setTimeout(resolve, DAEMON_READY_POLL_MS));
+  }
+
+  throw new Error(`daemon did not become ready within ${DAEMON_READY_TIMEOUT_MS}ms${lastError ? ` (${lastError})` : ""}`);
+}
+
 async function daemonize(): Promise<void> {
+  mkdirSync(DAEMON_DIR, { recursive: true });
   const existingPid = readPid();
-  if (existingPid && isProcessAlive(existingPid)) {
+  if (existingPid && isDevspaceDaemonProcess(existingPid)) {
     console.log(`devspace is already running (PID ${existingPid})`);
     console.log(`Use 'devspace stop' to stop it first.`);
     process.exit(1);
   }
+
+  const config = loadConfig();
+  const healthUrl = localHealthUrl(config);
 
   // Resolve the current script path
   const entrypoint = process.argv[1];
@@ -114,6 +183,21 @@ async function daemonize(): Promise<void> {
   });
 
   child.unref();
+
+  if (!child.pid) {
+    throw new Error("Failed to start devspace daemon: child PID is unavailable.");
+  }
+
+  try {
+    await waitForDaemonReady(child.pid, healthUrl);
+  } catch (error) {
+    if (isProcessAlive(child.pid)) {
+      child.kill("SIGTERM");
+    }
+    throw new Error(
+      `Failed to start devspace daemon: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
 
   writeFileSync(DAEMON_PID_FILE, String(child.pid), { mode: 0o600 });
   console.log(`devspace daemon started (PID ${child.pid})`);
@@ -129,6 +213,11 @@ async function stopDaemon(): Promise<void> {
 
   if (!isProcessAlive(pid)) {
     console.log(`devspace PID ${pid} is not alive — removing stale PID file`);
+    unlinkSync(DAEMON_PID_FILE);
+    return;
+  }
+  if (!isDevspaceDaemonProcess(pid)) {
+    console.log(`PID ${pid} is not a devspace daemon — removing stale PID file`);
     unlinkSync(DAEMON_PID_FILE);
     return;
   }
@@ -155,8 +244,8 @@ async function stopDaemon(): Promise<void> {
 
 async function runAsDaemonChild(args: string[]): Promise<void> {
   // Reopen stdout/stderr to log file
-  const { mkdirSync, createWriteStream } = await import("node:fs");
-  mkdirSync(join(homedir(), ".devspace"), { recursive: true });
+  const { createWriteStream } = await import("node:fs");
+  mkdirSync(DAEMON_DIR, { recursive: true });
 
   const logStream = createWriteStream(DAEMON_LOG_FILE, { flags: "a" });
   process.stdout.write = logStream.write.bind(logStream) as typeof process.stdout.write;
@@ -435,7 +524,7 @@ async function runDoctor(): Promise<void> {
 }
 
 function runConfigCommand(args: string[]): void {
-  const [subcommand, key, value, ...rest] = args;
+  const [subcommand, key, ...rest] = args;
   const files = loadDevspaceFiles();
 
   if (!subcommand || subcommand === "get") {
@@ -449,6 +538,11 @@ function runConfigCommand(args: string[]): void {
     return;
   }
 
+  if (subcommand !== "set") {
+    throw new Error(`Unknown config command: ${subcommand}`);
+  }
+
+  const value = rest.join(" ").trim();
   if (key === "publicBaseUrl") {
     if (!value) {
       throw new Error("Missing publicBaseUrl value.");

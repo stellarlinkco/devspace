@@ -34,9 +34,12 @@ try {
   const dynamicRoot = `${root}-dynamic`;
   const dynamicConfigDir = join(root, ".dynamic-config");
   await mkdir(dynamicConfigDir, { recursive: true });
+  await writeFile(
+    join(dynamicConfigDir, "config.json"),
+    JSON.stringify({ allowedRoots: [root] }),
+  );
   const dynamicConfig = loadConfig({
     DEVSPACE_CONFIG_DIR: dynamicConfigDir,
-    DEVSPACE_ALLOWED_ROOTS: root,
     DEVSPACE_WORKTREE_ROOT: join(root, ".devspace", "dynamic-worktrees"),
     DEVSPACE_AGENT_DIR: agentDir,
     DEVSPACE_OAUTH_OWNER_TOKEN: "test-owner-token-that-is-long-enough",
@@ -53,6 +56,14 @@ try {
   );
   const dynamicWorkspace = await dynamicRegistry.openWorkspace(dynamicRoot);
   assert.equal(dynamicWorkspace.workspace.root, dynamicRoot);
+  await writeFile(
+    join(dynamicConfigDir, "config.json"),
+    JSON.stringify({ allowedRoots: [root] }),
+  );
+  assert.throws(
+    () => dynamicRegistry.getWorkspace(dynamicWorkspace.workspace.id),
+    /Path is outside allowed roots/,
+  );
   const registry = new WorkspaceRegistry(config);
   const { workspace, agentsFiles, availableAgentsFiles } = await registry.openWorkspace(root);
 

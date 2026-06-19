@@ -147,6 +147,44 @@ assert.deepEqual(
   ["*"],
 );
 
+assert.equal(loadConfig({ ...baseEnv, DEVSPACE_TUNNEL_ENABLED: "1" }).tunnel.frp.remotePort, 18777);
+assert.throws(
+  () => loadConfig({ ...baseEnv, DEVSPACE_TUNNEL_ENABLED: "1", DEVSPACE_TUNNEL_TYPE: "cloudflare" }),
+  /Invalid DEVSPACE_TUNNEL_TYPE: cloudflare/,
+);
+
+const tunnelConfigDir = mkdtempSync(join(tmpdir(), "devspace-tunnel-config-test-"));
+writeFileSync(
+  join(tunnelConfigDir, "config.json"),
+  JSON.stringify({
+    allowedRoots: [process.cwd()],
+    tunnel: {
+      enabled: true,
+      type: "frp",
+      frp: {
+        serverAddr: "frp.example.com",
+        serverPort: 7000,
+        remotePort: 18888,
+        localPort: 9000,
+        localIp: "127.0.0.2",
+      },
+    },
+  }),
+);
+writeFileSync(
+  join(tunnelConfigDir, "auth.json"),
+  JSON.stringify({ ownerToken: "persisted-owner-token-long-enough" }),
+);
+assert.deepEqual(loadConfig({ DEVSPACE_CONFIG_DIR: tunnelConfigDir }).tunnel.frp, {
+  serverAddr: "frp.example.com",
+  serverPort: 7000,
+  token: undefined,
+  tls: false,
+  remotePort: 18888,
+  localPort: 9000,
+  localIp: "127.0.0.2",
+});
+
 const configDir = mkdtempSync(join(tmpdir(), "devspace-config-test-"));
 writeFileSync(
   join(configDir, "config.json"),
@@ -179,11 +217,16 @@ writeFileSync(
   join(configDir, "config.json"),
   JSON.stringify({
     port: 8787,
-    allowedRoots: [process.cwd(), hotRoot],
+    allowedRoots: [hotRoot],
     publicBaseUrl: "https://devspace.example.com",
   }),
 );
-assert.deepEqual(currentAllowedRoots(fileConfig), [
-  process.cwd(),
-  hotRoot,
-]);
+assert.deepEqual(currentAllowedRoots(fileConfig), [hotRoot]);
+
+const envOnlyRoot = join(configDir, "env-only-root");
+const envRestrictedConfig = loadConfig({
+  DEVSPACE_CONFIG_DIR: configDir,
+  DEVSPACE_ALLOWED_ROOTS: envOnlyRoot,
+  DEVSPACE_OAUTH_OWNER_TOKEN: "env-owner-token-long-enough",
+});
+assert.deepEqual(currentAllowedRoots(envRestrictedConfig), [envOnlyRoot]);
