@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { delimiter, extname, join } from "node:path";
 import { homedir } from "node:os";
 import type { LoggingConfig } from "./logger.js";
 import { logEvent } from "./logger.js";
@@ -57,6 +57,15 @@ function createDeferred<T>(): {
 
 function tomlString(value: string): string {
   return JSON.stringify(value);
+}
+
+function isWindowsCommandScript(filePath: string): boolean {
+  const extension = extname(filePath).toLowerCase();
+  return process.platform === "win32" && (extension === ".cmd" || extension === ".bat");
+}
+
+function frpcBinaryNames(): string[] {
+  return process.platform === "win32" ? ["frpc.exe", "frpc"] : ["frpc"];
 }
 
 // ── TunnelManager ───────────────────────────────────────────────────────────
@@ -165,15 +174,19 @@ export class TunnelManager {
     }
 
     // 2. PATH lookup
-    const pathDirs = (process.env.PATH ?? "").split(":");
+    const pathDirs = (process.env.PATH ?? "").split(delimiter);
     for (const dir of pathDirs) {
-      const candidate = join(dir, "frpc");
-      if (existsSync(candidate)) return candidate;
+      for (const binaryName of frpcBinaryNames()) {
+        const candidate = join(dir, binaryName);
+        if (existsSync(candidate)) return candidate;
+      }
     }
 
     // 3. Default install location
-    const defaultPath = join(FRPC_CONFIG_DIR, "frpc");
-    if (existsSync(defaultPath)) return defaultPath;
+    for (const binaryName of frpcBinaryNames()) {
+      const defaultPath = join(FRPC_CONFIG_DIR, binaryName);
+      if (existsSync(defaultPath)) return defaultPath;
+    }
 
     return null;
   }
@@ -221,6 +234,7 @@ export class TunnelManager {
 
     const child = spawn(frpcPath, ["-c", configPath], {
       stdio: ["ignore", "pipe", "pipe"],
+      shell: isWindowsCommandScript(frpcPath),
     });
 
     this.#child = child;

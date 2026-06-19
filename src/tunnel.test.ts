@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { chmod, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { platform, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { LoggingConfig } from "./logger.js";
 import { TunnelManager, type TunnelSettings } from "./tunnel.js";
@@ -20,9 +20,14 @@ const binDir = join(root, "bin");
 const configDir = join(root, "runtime-config");
 await mkdir(binDir, { recursive: true });
 
-const frpcPath = join(binDir, "frpc");
-await writeFile(frpcPath, "#!/usr/bin/env node\nsetTimeout(() => {}, 30_000);\n");
-await chmod(frpcPath, 0o700);
+const isWindows = platform() === "win32";
+const frpcPath = join(binDir, isWindows ? "frpc.cmd" : "frpc");
+if (isWindows) {
+  await writeFile(frpcPath, '@echo off\r\nnode -e "setTimeout(() => {}, 30_000)"\r\n');
+} else {
+  await writeFile(frpcPath, "#!/usr/bin/env node\nsetTimeout(() => {}, 30_000);\n");
+  await chmod(frpcPath, 0o700);
+}
 
 const settings: TunnelSettings = {
   enabled: true,
